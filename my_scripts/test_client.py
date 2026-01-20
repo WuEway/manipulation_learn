@@ -7,7 +7,7 @@ Usage:
         --port 8000
 
     # Then, run this test in another terminal:
-    python test_client.py --host localhost --port 8000 \
+    python test_client.py --host localhost --port 8078 \
         --dataset local/woosh_pickup_takeout \
         --num_samples 50
 """

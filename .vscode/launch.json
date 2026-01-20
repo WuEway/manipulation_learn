@@ -1,0 +1,38 @@
+{
+    // 使用 IntelliSense 了解相关属性。 
+    // 悬停以查看现有属性的描述。
+    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "serve_policy.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/my_scripts/serve_policy.py",
+            "console": "integratedTerminal",
+            "args": [
+                "--checkpoint",
+                "/home/nros/Documents/Woosh/training_weights/20260120/act_woosh_pickup_takeout/",
+                "--port",
+                "8078"
+            ]
+        },
+        {
+            "name": "test_client.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/my_scripts/test_client.py",
+            "console": "integratedTerminal",
+            "args": [
+                "--host",
+                "localhost",
+                "--port",
+                "8078",
+                "--dataset",
+                "local/woosh_pickup_takeout",
+                "--num_samples",
+                "50",
+            ]
+        },
+    ]
+}

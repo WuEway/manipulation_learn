@@ -6,11 +6,13 @@
 ## environment configuration
 ```bash
 cd [project_workspace]
-uv venv
+uv venv --python 3.11
 source .venv/bin/activate
 # 1. 安装除 lerobot 以外的所有依赖（严格按照旧版本）
 uv pip install -r ./env_backup.txt
-# 2. 单独把新目录下的 lerobot 安装进去
+# 2. 拉取lerobot代码
+git submodule update --init --recursive
+# 3. 单独把新目录下的 lerobot 安装进去
 # --no-deps 的意思是：不要去检查依赖了，刚才第1步已经把依赖全装好了，直接注册 lerobot 就行
 uv pip install -e ./lerobot --no-deps
 ```

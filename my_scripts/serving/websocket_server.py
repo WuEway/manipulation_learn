@@ -142,10 +142,18 @@ class WebsocketPolicyServer:
                     # 图像处理：参考 envs/utils.py 的 preprocess_observation
                     # 1. 转为 tensor
                     tensor = torch.from_numpy(value.copy())
+
                     # 2. 添加 batch 维度 (C, H, W) -> (1, C, H, W)
                     if tensor.dim() == 3:
                         tensor = tensor.unsqueeze(0)
-                    # 3. 转为 float32 并归一化到 [0, 1]
+
+                    assert tensor.dim() == 4, f"Expected 4D tensor for images, got {tensor.dim()}D"
+
+                    # 3. 如果是 B, H, W, C 格式，则转换为 B, C, H, W
+                    if tensor.shape[-1] == 3 and tensor.dim() == 4:
+                        tensor = tensor.permute(0, 3, 1, 2)  # BHWC -> BCHW
+
+                    # 4. 转为 float32 并归一化到 [0, 1]
                     tensor = tensor.type(torch.float32) / 255.0
                     batch[key] = tensor
                 else:
@@ -165,6 +173,10 @@ class WebsocketPolicyServer:
                             tensor = torch.from_numpy(sub_value.copy())
                             if tensor.dim() == 3:
                                 tensor = tensor.unsqueeze(0)
+
+                            # 如果是 B, H, W, C 格式，则转换为 B, C, H, W
+                            if tensor.shape[-1] == 3 and tensor.dim() == 4:
+                                tensor = tensor.permute(0, 3, 1, 2)  # BHWC -> BCHW
                             tensor = tensor.type(torch.float32) / 255.0
                         else:
                             tensor = torch.from_numpy(sub_value.copy()).float()
