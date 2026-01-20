@@ -33,6 +33,7 @@ class WebsocketPolicyServer:
         host: str = "0.0.0.0",
         port: int = 8000,
         metadata: dict | None = None,
+        key_mapping: dict | None = None,
     ) -> None:
         self._policy = policy
         self._preprocessor = preprocessor
@@ -40,6 +41,14 @@ class WebsocketPolicyServer:
         self._host = host
         self._port = port
         self._metadata = metadata or {}
+        
+        # 键名映射：支持客户端使用不同的键名
+        # 默认映射 act_woosh_client 的键名到训练时使用的键名
+        self._key_mapping = key_mapping or {
+            "observation.images.lefthand": "observation.images.left_wrist",
+            "observation.images.righthand": "observation.images.right_wrist",
+        }
+        
         logging.getLogger("websockets.server").setLevel(logging.INFO)
 
     # 服务端启动入口，开始调度
@@ -91,6 +100,19 @@ class WebsocketPolicyServer:
                 )
                 raise
 
+    def _normalize_observation_keys(self, raw_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """应用键名映射，将客户端键名标准化为训练时的键名.
+        
+        将客户端使用的键名映射到模型训练时使用的键名。
+        例如：observation.images.lefthand -> observation.images.left_wrist
+        """
+        normalized = {}
+        for key, value in raw_obs.items():
+            # 应用映射（能换就换，换不了就保持原样）
+            mapped_key = self._key_mapping.get(key, key)
+            normalized[mapped_key] = value
+        return normalized
+
     def _infer(self, raw_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
         """Run inference on the observation.
         
@@ -109,7 +131,10 @@ class WebsocketPolicyServer:
             - select_action 输入是 dict[str, Tensor]，输出是 Tensor
             - postprocessor 输入是 Tensor (PolicyAction)，输出是 Tensor（不是 dict！）
         """
-        # Convert numpy arrays to torch tensors and add batch dimension
+        # 1. 应用键名映射
+        raw_obs = self._normalize_observation_keys(raw_obs)
+        
+        # 2. Convert numpy arrays to torch tensors and add batch dimension
         batch = {}
         for key, value in raw_obs.items():
             if isinstance(value, np.ndarray):
