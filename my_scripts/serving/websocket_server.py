@@ -1,0 +1,179 @@
+"""WebSocket Policy Server for LeRobot.
+
+Adapted from openpi project's websocket_policy_server.py.
+Serves a trained policy using the websocket protocol.
+
+Usage:
+    python -m serving.websocket_server \
+        --checkpoint /path/to/checkpoint/pretrained_model \
+        --port 8000
+"""
+
+import asyncio
+import logging
+import traceback
+from typing import Dict, Any
+
+import numpy as np
+import torch
+import websockets.asyncio.server
+import websockets.frames
+
+from serving import msgpack_numpy
+
+
+class WebsocketPolicyServer:
+    """Serves a LeRobot policy using the websocket protocol."""
+
+    def __init__(
+        self,
+        policy,
+        preprocessor,
+        postprocessor,
+        host: str = "0.0.0.0",
+        port: int = 8000,
+        metadata: dict | None = None,
+    ) -> None:
+        self._policy = policy
+        self._preprocessor = preprocessor
+        self._postprocessor = postprocessor
+        self._host = host
+        self._port = port
+        self._metadata = metadata or {}
+        logging.getLogger("websockets.server").setLevel(logging.INFO)
+
+    # 服务端启动入口，开始调度
+    def serve_forever(self) -> None:
+        asyncio.run(self.run())
+
+    async def run(self):
+        logging.info(f"Starting WebSocket server on {self._host}:{self._port}")
+        # 创建一个 WebSocket 服务器，监听指定的 host 和 port
+        # 启动监听，如果有连接进来，调用 self._handler 处理
+        async with websockets.asyncio.server.serve(
+            self._handler,
+            self._host,
+            self._port,
+            compression=None,
+            max_size=None,
+        ) as server:
+            # "让程序卡在这里别动，除非有人专门发出'关闭服务器'的信号，否则永远不要往下执行。"
+            await server.serve_forever()
+
+    async def _handler(self, websocket: websockets.asyncio.server.ServerConnection):
+        logging.info(f"Connection from {websocket.remote_address} opened")
+        packer = msgpack_numpy.Packer()
+
+        # Send metadata on connection
+        await websocket.send(packer.pack(self._metadata))
+
+        while True:
+            try:
+                # 接收observation并解包为numpy数组
+                raw_obs = msgpack_numpy.unpackb(await websocket.recv())
+                
+                # 调用模型进行推理，得到action
+                action = self._infer(raw_obs)
+                
+                # 将action打包并发送回客户端
+                await websocket.send(packer.pack(action))
+                
+            except websockets.ConnectionClosed:
+                logging.info(f"Connection from {websocket.remote_address} closed")
+                break
+            except Exception:
+                error_msg = traceback.format_exc()
+                logging.error(f"Error during inference: {error_msg}")
+                await websocket.send(error_msg)
+                await websocket.close(
+                    code=websockets.frames.CloseCode.INTERNAL_ERROR,
+                    reason="Internal server error. Traceback included in previous frame.",
+                )
+                raise
+
+    def _infer(self, raw_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
+        """Run inference on the observation.
+        
+        参考官方 lerobot_eval.py 的推理流程 (第 175-178 行):
+            observation = preprocessor(observation)
+            with torch.inference_mode():
+                action = policy.select_action(observation)
+            action = postprocessor(action)
+        
+        参考官方 envs/utils.py 的 preprocess_observation 函数:
+            - 图像需要转换为 float32 并归一化到 [0, 1]
+            - 图像格式为 (B, C, H, W)
+        
+        注意：
+            - preprocessor 输入输出都是 dict[str, Tensor]
+            - select_action 输入是 dict[str, Tensor]，输出是 Tensor
+            - postprocessor 输入是 Tensor (PolicyAction)，输出是 Tensor（不是 dict！）
+        """
+        # Convert numpy arrays to torch tensors and add batch dimension
+        batch = {}
+        for key, value in raw_obs.items():
+            if isinstance(value, np.ndarray):
+                if key.startswith("observation.images"):
+                    # 图像处理：参考 envs/utils.py 的 preprocess_observation
+                    # 1. 转为 tensor
+                    tensor = torch.from_numpy(value.copy())
+                    # 2. 添加 batch 维度 (C, H, W) -> (1, C, H, W)
+                    if tensor.dim() == 3:
+                        tensor = tensor.unsqueeze(0)
+                    # 3. 转为 float32 并归一化到 [0, 1]
+                    tensor = tensor.type(torch.float32) / 255.0
+                    batch[key] = tensor
+                else:
+                    # 非图像数据（如 state）直接转为 float32
+                    tensor = torch.from_numpy(value.copy()).float()
+                    # 添加 batch 维度
+                    if tensor.dim() == 1:
+                        tensor = tensor.unsqueeze(0)
+                    batch[key] = tensor
+            # 如果值是字典，则进一步将其展开
+            elif isinstance(value, dict):
+                # Handle nested dicts (e.g., images)
+                for sub_key, sub_value in value.items():
+                    full_key = f"{key}.{sub_key}" if not key.startswith("observation") else f"observation.images.{sub_key}"
+                    if isinstance(sub_value, np.ndarray):
+                        if "images" in full_key:
+                            tensor = torch.from_numpy(sub_value.copy())
+                            if tensor.dim() == 3:
+                                tensor = tensor.unsqueeze(0)
+                            tensor = tensor.type(torch.float32) / 255.0
+                        else:
+                            tensor = torch.from_numpy(sub_value.copy()).float()
+                            if tensor.dim() == 1:
+                                tensor = tensor.unsqueeze(0)
+                        batch[full_key] = tensor
+
+        # Move to device
+        device = self._policy.config.device
+        batch = {k: v.to(device) for k, v in batch.items()}
+
+        # Apply preprocessor (输入输出都是 dict[str, Tensor])
+        batch = self._preprocessor(batch)
+
+        # Run inference
+        # select_action 返回单个 action (batch, action_dim)，内部有 action queue 机制
+        # predict_action_chunk 返回完整 chunk (batch, chunk_size, action_dim)
+        with torch.inference_mode():
+            action = self._policy.predict_action_chunk(batch)
+
+        # Apply postprocessor
+        # 重要：postprocessor 直接接收 Tensor，不是 dict！
+        # 参考 lerobot_eval.py 第 178 行: action = postprocessor(action)
+        action = self._postprocessor(action)
+
+        # Convert back to numpy
+        action_numpy = action.cpu().numpy()
+        
+        # 移除 batch 维度（如果 batch_size=1）
+        if action_numpy.shape[0] == 1:
+            action_numpy = action_numpy.squeeze(0)  # (chunk_size, action_dim)
+
+        result = {
+            "actions": action_numpy
+        }
+
+        return result
