@@ -274,7 +274,7 @@ def test_episode_trajectory(client: WebsocketClientPolicy, dataset,
     print(f"Episode {episode_idx}: {episode_length} frames (indices {from_idx}-{to_idx})")
     
     # 使用ActionChunkBroker模拟真实部署
-    broker = ActionChunkBroker(client, action_horizon=10)
+    broker = ActionChunkBroker(client, action_horizon=8)
     
     num_steps = min(max_steps, episode_length)
     print(f"Simulating {num_steps} control steps...")

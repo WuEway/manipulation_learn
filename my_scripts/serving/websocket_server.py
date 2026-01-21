@@ -192,10 +192,39 @@ class WebsocketPolicyServer:
         batch = self._preprocessor(batch)
 
         # Run inference
-        # select_action 返回单个 action (batch, action_dim)，内部有 action queue 机制
-        # predict_action_chunk 返回完整 chunk (batch, chunk_size, action_dim)
+        # select_action 是官方推荐的推理 API，返回单个 action
+        # ACT 和 Diffusion 的推理逻辑不同，需要分开处理
         with torch.inference_mode():
-            action = self._policy.predict_action_chunk(batch)
+            policy_type = self._policy.config.type
+            
+            if policy_type == "diffusion":
+                # Diffusion policy: 需要先准备 observation 并填充 queues
+                # 参考 modeling_diffusion.py select_action 第 124-139 行
+                from lerobot.policies.utils import populate_queues
+                from lerobot.utils.constants import OBS_IMAGES, ACTION
+                
+                # 如果 batch 中有 action，需要移除（推理时不需要）
+                if ACTION in batch:
+                    batch.pop(ACTION)
+                
+                # 如果有图像特征，需要 stack 成 OBS_IMAGES
+                if self._policy.config.image_features:
+                    batch = dict(batch)  # shallow copy
+                    batch[OBS_IMAGES] = torch.stack(
+                        [batch[key] for key in self._policy.config.image_features], dim=-4
+                    )
+                
+                # 填充 observation queues（首次调用会复制当前观测填满 queue）
+                # 注意：必须在 stack images 之后调用
+                self._policy._queues = populate_queues(self._policy._queues, batch)
+                
+                # 调用 predict_action_chunk 获取完整 chunk
+                action = self._policy.predict_action_chunk(batch)
+                
+            else:
+                # ACT 和其他 policy: 直接调用 predict_action_chunk
+                # ACT 内部会自己处理 OBS_IMAGES (用 list 而不是 stack)
+                action = self._policy.predict_action_chunk(batch)
 
         # Apply postprocessor
         # 重要：postprocessor 直接接收 Tensor，不是 dict！
